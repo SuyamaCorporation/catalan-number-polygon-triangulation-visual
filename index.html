@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>カタラン数 多角形三角分割 ビジュアライザ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .pattern-card { animation: fadeIn 0.4s ease forwards; opacity: 0; }
+  @keyframes fadeIn { from{opacity:0;transform:scale(0.9)} to{opacity:1;transform:scale(1)} }
+  .tri-line { stroke: #f59e0b; stroke-width: 1.5; stroke-dasharray: none; }
+  .poly-line { stroke: #60a5fa; stroke-width: 2; }
+  .vertex { fill: #93c5fd; }
+  .pascal-cell { transition: all 0.3s; }
+  .pascal-catalan { background:#7c3aed; color:#fff; font-weight:bold; transform:scale(1.1); }
+</style>
+</head>
+<body class="bg-gray-900 min-h-screen text-white p-4">
+<div class="max-w-5xl mx-auto">
+  <h1 class="text-3xl font-bold text-center mb-1 text-purple-300">カタラン数 多角形三角分割</h1>
+  <p class="text-center text-gray-400 text-sm mb-6">n角形の全三角分割パターンと組み合わせ爆発を体験</p>
+
+  <!-- Controls -->
+  <div class="bg-gray-800 rounded-xl p-4 mb-6 flex flex-wrap gap-6 items-center justify-center">
+    <div class="flex flex-col items-center gap-2">
+      <label for="nSlider" class="text-sm text-gray-300">n角形: <span id="nVal" class="font-bold text-purple-300 text-lg">4</span></label>
+      <input id="nSlider" type="range" min="3" max="7" value="4" class="w-48 accent-purple-500"
+        oninput="onNChange(this.value)">
+      <div class="text-xs text-gray-500">3〜7角形（7角形でC(5)=42パターン）</div>
+    </div>
+    <div class="flex gap-3">
+      <button onclick="animateAll()" class="px-5 py-2 bg-purple-600 hover:bg-purple-700 rounded-lg font-semibold transition">▶ フェードイン再生</button>
+      <button onclick="showAll()" class="px-5 py-2 bg-gray-600 hover:bg-gray-500 rounded-lg transition">全て表示</button>
+    </div>
+  </div>
+
+  <!-- Catalan Number Table -->
+  <div class="bg-gray-800 rounded-xl p-4 mb-6">
+    <h2 class="text-lg font-bold text-yellow-300 mb-3">カタラン数 C(n) テーブル</h2>
+    <div id="catalanTable" class="flex flex-wrap gap-2"></div>
+    <div class="mt-3 text-xs text-gray-400">
+      公式: C(n) = C(2n,n)/(n+1) &nbsp;|&nbsp; 漸化式: C(n+1) = Σ C(k)·C(n-k)
+    </div>
+  </div>
+
+  <!-- Main: Triangulations + Binary Trees -->
+  <div class="bg-gray-800 rounded-xl p-4 mb-6">
+    <h2 class="text-lg font-bold text-blue-300 mb-1">
+      <span id="nPolygon">4</span>角形の三角分割: C(<span id="catalanN">2</span>) = <span id="catalanVal">2</span> パターン
+    </h2>
+    <p class="text-xs text-gray-500 mb-4">各パターンの隣に対応する二分木（括弧構造）を表示</p>
+    <div id="patternGrid" class="grid gap-4" style="grid-template-columns: repeat(auto-fill, minmax(220px,1fr))"></div>
+  </div>
+
+  <!-- Pascal's Triangle -->
+  <div class="bg-gray-800 rounded-xl p-4">
+    <h2 class="text-lg font-bold text-green-300 mb-3">パスカルの三角形でのカタラン数の位置</h2>
+    <p class="text-xs text-gray-400 mb-3">紫のセル = C(n) = C(2n,n)/(n+1) に対応する二項係数 C(2n,n)</p>
+    <div id="pascalTriangle" class="overflow-x-auto"></div>
+  </div>
+</div>
+
+<script>
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// Catalan number: C(2n,n)/(n+1) where n here is polygon sides - 2
+function catalan(k) {
+  // C_k = C(2k,k)/(k+1)
+  if (k <= 0) return 1;
+  let num = 1n;
+  for (let i=0;i<k;i++) num = num * BigInt(2*k-i) / BigInt(i+1);
+  // Actually use standard binomial
+  return Number(binom(2*k,k)) / (k+1);
+}
+function binom(n,k) {
+  if (k>n) return 0n;
+  if (k===0) return 1n;
+  let r=1n;
+  for (let i=0n;i<BigInt(k);i++) r=r*BigInt(n-Number(i))/(i+1n);
+  return r;
+}
+
+// Enumerate all triangulations of convex n-gon
+// Vertices 0..n-1, edge 0-(n-1) is base
+function triangulate(n) {
+  // Returns list of triangulations, each = list of triangles [i,j,k]
+  const results = [];
+  function rec(vertices, tris) {
+    if (vertices.length === 3) {
+      results.push([...tris, [vertices[0],vertices[1],vertices[2]]]);
+      return;
+    }
+    // Fix edge vertices[0]-vertices[vertices.length-1], choose middle vertex
+    const a = vertices[0], b = vertices[vertices.length-1];
+    for (let mi=1; mi<vertices.length-1; mi++) {
+      const m = vertices[mi];
+      const leftVerts = vertices.slice(0, mi+1);
+      const rightVerts = [vertices[0], ...vertices.slice(mi)];
+      const newTri = [a,m,b];
+      // Recurse on sub-polygons
+      const leftTris = [], rightTris = [];
+      function recL(v,t) {
+        if(v.length===3){leftTris.push([...t,[v[0],v[1],v[2]]]);return;}
+        const a2=v[0],b2=v[v.length-1];
+        for(let mi2=1;mi2<v.length-1;mi2++){
+          const m2=v[mi2];
+          recL([...v.slice(0,mi2+1)],[...t]);
+          recL([v[0],...v.slice(mi2)],[...t]);
+          // Avoid exponential: use direct recursion properly
+        }
+      }
+      // Use proper recursive approach
+      const subResults = [];
+      function enumTri(verts, accumulated) {
+        if (verts.length < 3) { subResults.push(accumulated); return; }
+        if (verts.length === 3) { subResults.push([...accumulated, [verts[0],verts[1],verts[2]]]); return; }
+        const fa=verts[0], fb=verts[verts.length-1];
+        for (let k=1; k<verts.length-1; k++) {
+          const mk=verts[k];
+          enumTri([...verts.slice(0,k+1)], [...accumulated,[fa,mk,fb]]);
+          // This gives wrong results, use standard algorithm
+        }
+      }
+      // Use clean algorithm:
+      function getTriangulations(verts) {
+        if (verts.length < 3) return [[]];
+        if (verts.length === 3) return [[[verts[0],verts[1],verts[2]]]];
+        const res = [];
+        const a0=verts[0], b0=verts[verts.length-1];
+        for (let k=1; k<verts.length-1; k++) {
+          const mk=verts[k];
+          const leftSub = getTriangulations(verts.slice(0,k+1));
+          const rightSub = getTriangulations([verts[0],...verts.slice(k)]);
+          for (const l of leftSub) {
+            for (const r of rightSub) {
+              res.push([[a0,mk,b0],...l,...r]);
+            }
+          }
+        }
+        return res;
+      }
+      return getTriangulations(Array.from({length:n},(_,i)=>i));
+    }
+  }
+  return rec;
+}
+
+function getTriangulations(n) {
+  const verts = Array.from({length:n},(_,i)=>i);
+  function go(vs) {
+    if (vs.length < 3) return [[]];
+    if (vs.length === 3) return [[[vs[0],vs[1],vs[2]]]];
+    const res = [];
+    const a=vs[0], b=vs[vs.length-1];
+    for (let k=1; k<vs.length-1; k++) {
+      const m=vs[k];
+      const L=go(vs.slice(0,k+1));
+      const R=go([vs[0],...vs.slice(k)]);
+      for (const l of L) for (const r of R) res.push([[a,m,b],...l,...r]);
+    }
+    return res;
+  }
+  return go(verts);
+}
+
+// Polygon vertex positions
+function polygonVerts(n, cx, cy, r, startAngle) {
+  return Array.from({length:n},(_,i)=>{
+    const angle = startAngle + (2*Math.PI*i/n) - Math.PI/2;
+    return {x: cx+r*Math.cos(angle), y: cy+r*Math.sin(angle)};
+  });
+}
+
+// Binary tree from triangulation (parenthesization)
+function triToParens(triangulation, n) {
+  // Simple representation: show as bracket string
+  // For a triangulation of n-gon, corresponds to bracketing of n-1 items
+  // We'll just show a simple string
+  if (n === 3) return '( )';
+  if (n === 4) {
+    // 2 triangles
+    const tris = triangulation;
+    // Check which diagonal is used: 0-2 or 1-3
+    const hasD02 = tris.some(t => {
+      const vs = new Set(t); return vs.has(0)&&vs.has(2);
+    });
+    return hasD02 ? '(( ))' : '( ( ))';
+  }
+  // General: enumerate diagonals
+  const diags = [];
+  for (const [a,b,c] of triangulation) {
+    const pairs = [[a,b],[b,c],[a,c]];
+    for (const [u,v] of pairs) {
+      const mn=Math.min(u,v), mx=Math.max(u,v);
+      if (mx-mn>1 && !(mn===0&&mx===n-1)) diags.push(`${mn}-${mx}`);
+    }
+  }
+  const unique = [...new Set(diags)].sort();
+  return unique.length>0 ? unique.join(', ') : '(基本)';
+}
+
+let currentN = 4;
+let animating = false;
+
+function onNChange(val) {
+  currentN = parseInt(val);
+  document.getElementById('nVal').textContent = currentN;
+  document.getElementById('nPolygon').textContent = currentN;
+  const k = currentN - 2;
+  const c = catalanK(k);
+  document.getElementById('catalanN').textContent = k;
+  document.getElementById('catalanVal').textContent = c;
+  renderPatterns(currentN, false);
+}
+
+function catalanK(k) {
+  // C_k
+  if (k<=0) return 1;
+  if (k===1) return 1;
+  let r = 1;
+  for (let i=2;i<=k;i++) r = r*(2*(2*i-1))/(i+1);
+  return Math.round(r);
+}
+// More reliable:
+function catalanExact(k) {
+  if (k<=0) return 1;
+  const b = Number(binom(2*k,k));
+  return b/(k+1);
+}
+
+function animateAll() {
+  renderPatterns(currentN, true);
+}
+function showAll() {
+  renderPatterns(currentN, false);
+}
+
+function renderPatterns(n, animate) {
+  const k = n-2;
+  const c = catalanExact(k);
+  document.getElementById('catalanN').textContent = k;
+  document.getElementById('catalanVal').textContent = Math.round(c);
+  document.getElementById('nPolygon').textContent = n;
+
+  const tris = getTriangulations(n);
+  const grid = document.getElementById('patternGrid');
+  grid.innerHTML = '';
+
+  tris.forEach((tri, idx) => {
+    const card = document.createElement('div');
+    card.className = 'pattern-card bg-gray-700 rounded-xl p-3 flex flex-col items-center';
+    if (animate) {
+      card.style.animationDelay = (idx * 80) + 'ms';
+    } else {
+      card.style.opacity = '1';
+      card.style.animation = 'none';
+    }
+
+    // SVG polygon
+    const svgSize = 120;
+    const cx=svgSize/2, cy=svgSize/2, r=42;
+    const verts = polygonVerts(n,cx,cy,r,0);
+
+    let svgHtml = `<svg width="${svgSize}" height="${svgSize}" viewBox="0 0 ${svgSize} ${svgSize}">`;
+    // Draw triangulation diagonals
+    for (const [a,b,c2] of tri) {
+      const pairs = [[a,b],[b,c2],[a,c2]];
+      for (const [u,v] of pairs) {
+        const mn=Math.min(u,v), mx=Math.max(u,v);
+        const isEdge = mx-mn===1 || (mn===0&&mx===n-1);
+        const va=verts[u], vb=verts[v];
+        svgHtml += `<line x1="${va.x.toFixed(1)}" y1="${va.y.toFixed(1)}" x2="${vb.x.toFixed(1)}" y2="${vb.y.toFixed(1)}" class="${isEdge?'poly-line':'tri-line'}"/>`;
+      }
+    }
+    // Vertices
+    for (const v of verts) {
+      svgHtml += `<circle cx="${v.x.toFixed(1)}" cy="${v.y.toFixed(1)}" r="4" class="vertex"/>`;
+    }
+    // Vertex labels
+    for (let i=0;i<n;i++) {
+      const lx = cx + (r+12)*Math.cos(2*Math.PI*i/n - Math.PI/2);
+      const ly = cy + (r+12)*Math.sin(2*Math.PI*i/n - Math.PI/2);
+      svgHtml += `<text x="${lx.toFixed(1)}" y="${(ly+4).toFixed(1)}" text-anchor="middle" font-size="9" fill="#9ca3af">${i}</text>`;
+    }
+    svgHtml += '</svg>';
+
+    // Parenthesization
+    const paren = triToParens(tri, n);
+
+    card.innerHTML = svgHtml +
+      `<div class="mt-2 text-xs text-yellow-300 font-mono text-center">${escapeHtml(paren)}</div>
+       <div class="text-xs text-gray-500 mt-1">パターン ${idx+1}</div>`;
+    grid.appendChild(card);
+  });
+}
+
+function renderCatalanTable() {
+  const el = document.getElementById('catalanTable');
+  el.innerHTML = '';
+  for (let k=0; k<=10; k++) {
+    const c = catalanExact(k);
+    const chip = document.createElement('div');
+    chip.className = 'bg-gray-700 rounded-lg px-3 py-2 text-center';
+    chip.innerHTML = `<div class="text-xs text-gray-400">C(${k})</div><div class="font-bold text-purple-300 text-lg">${Math.round(c)}</div>`;
+    if (k>=1 && k<=5) {
+      chip.style.border = '2px solid #a855f7';
+      chip.title = `${k+2}角形の三角分割数`;
+    }
+    el.appendChild(chip);
+  }
+}
+
+function renderPascal() {
+  const rows = 13;
+  let html = '<div class="font-mono text-xs">';
+  // Compute pascal
+  const P = [];
+  for (let i=0;i<rows;i++) {
+    P.push([]);
+    for (let j=0;j<=i;j++) {
+      if (j===0||j===i) P[i].push(1);
+      else P[i].push(P[i-1][j-1]+P[i-1][j]);
+    }
+  }
+  // Catalan positions: C(2k,k) is at row 2k, position k; catalan = C(2k,k)/(k+1)
+  const catalanPositions = new Set();
+  for (let k=1;k<=6;k++) catalanPositions.add(`${2*k},${k}`);
+
+  for (let i=0;i<rows;i++) {
+    html += `<div class="flex justify-center gap-1 mb-1">`;
+    for (let j=0;j<=i;j++) {
+      const isCatalan = catalanPositions.has(`${i},${j}`);
+      const cls = isCatalan ? 'pascal-cell pascal-catalan' : 'pascal-cell bg-gray-700 rounded px-1 py-0.5 text-gray-400 text-xs';
+      const title = isCatalan ? `C(${2*j},${j})/(${j+1})=C_${j}` : '';
+      html += `<div class="${cls}" style="min-width:${i<7?'2.2rem':'1.6rem'};text-align:center" title="${escapeHtml(title)}">${P[i][j]}</div>`;
+    }
+    html += '</div>';
+  }
+  html += '</div>';
+  document.getElementById('pascalTriangle').innerHTML = html;
+}
+
+// Init
+renderCatalanTable();
+renderPascal();
+onNChange(4);
+</script>
+</body>
+</html>
